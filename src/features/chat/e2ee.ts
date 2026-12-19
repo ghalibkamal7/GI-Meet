@@ -12,7 +12,7 @@ import {
 } from '../../services/cryptoService';
 import { downloadStorageBlob } from '../../services/storageService';
 import { getPrivateKey, savePrivateKey, savePrivateKeyIfAbsent } from '../../services/secureKeyStore';
-import { registerUserPublicKeyIfAbsent } from '../../services/userService';
+import { registerUserPublicKeyIfAbsent, replaceUserPublicKey } from '../../services/userService';
 import { authedFetch } from '../../services/authedFetch';
 import { decideDeviceKeyAction, publicKeysMatch } from './deviceKeyPolicy';
 
@@ -120,16 +120,34 @@ export async function resetDeviceKeys(uid: string): Promise<CryptoKey> {
   const candidate = await generateKeyPair();
   const publicKeyJwk = await exportPublicKeyForPrivateKey(candidate.privateKey);
 
-  const res = await authedFetch('/api/encryption/reset-key', {
-    method: 'POST',
-    body: JSON.stringify({ publicKeyJwk }),
-  });
+  // Try direct Firestore update first (works even without the Node backend).
+  let updated = false;
+  try {
+    await replaceUserPublicKey(uid, publicKeyJwk);
+    updated = true;
+  } catch {
+    // Fall back to authenticated backend endpoint if client Firestore rules reject overwrite.
+  }
 
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new DeviceEncryptionKeyError(
-      body.message ?? 'Could not reset your encryption key on the server. Check your connection and try again.'
-    );
+  if (!updated) {
+    let res: Response;
+    try {
+      res = await authedFetch('/api/encryption/reset-key', {
+        method: 'POST',
+        body: JSON.stringify({ publicKeyJwk }),
+      });
+    } catch {
+      throw new DeviceEncryptionKeyError(
+        'Could not reset your encryption key. Deploy updated firestore.rules or start the backend server and try again.'
+      );
+    }
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new DeviceEncryptionKeyError(
+        body.message ?? 'Could not reset your encryption key on the server. Check your connection and try again.'
+      );
+    }
   }
 
   try {

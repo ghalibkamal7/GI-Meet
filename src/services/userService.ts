@@ -100,6 +100,12 @@ export async function registerUserPublicKeyIfAbsent(uid: string, publicKeyJwk: s
   });
 }
 
+/** Replaces the authenticated user's registered E2EE public key when they explicitly reset keys. */
+export async function replaceUserPublicKey(uid: string, publicKeyJwk: string): Promise<void> {
+  if (!publicKeyJwk.trim()) throw new Error('A public encryption key is required.');
+  await setDoc(doc(db, 'users', uid), { publicKeyJwk }, { merge: true });
+}
+
 export async function updatePrivacySettings(
   uid: string,
   privacy: { showLastSeen: boolean; showOnlineStatus: boolean }
