@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Megaphone, Plus, Globe, Lock, Settings2 } from 'lucide-react';
+import { Megaphone, Plus, Globe, Lock, Settings2, Languages } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   getCommunity,
@@ -15,6 +15,10 @@ import type { Community, CommunityAnnouncement } from './communityTypes';
 import type { Group } from '../groups/groupTypes';
 import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { ChatTranslationModal } from '../chat/ChatTranslationModal';
+import { useChatTranslation } from '../chat/useChatTranslation';
+import { getLanguageName } from '../chat/translationService';
+import type { Message } from '../chat/chatTypes';
 
 export function CommunityDetail() {
   const { communityId } = useParams<{ communityId: string }>();
@@ -29,6 +33,37 @@ export function CommunityDetail() {
   const [newGroupName, setNewGroupName] = useState('');
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [showTranslationModal, setShowTranslationModal] = useState(false);
+  const [showOriginalAnnouncements, setShowOriginalAnnouncements] = useState<Record<string, boolean>>({});
+
+  const announcementMessages = useMemo<Message[]>(
+    () =>
+      announcements.map((a) => ({
+        id: a.id,
+        chatId: communityId ?? '',
+        senderId: a.postedBy,
+        text: a.text,
+        createdAt: a.createdAt,
+        editedAt: null,
+        readBy: [],
+        replyTo: null,
+        forwardedFrom: null,
+        deleted: false,
+        attachment: null,
+        reactions: {},
+        starredBy: [],
+        encrypted: false,
+        iv: null,
+      })),
+    [announcements, communityId]
+  );
+
+  const {
+    settings: translationSettings,
+    updateSettings: updateTranslationSettings,
+    prepareOutgoingText,
+    getMessageTranslation,
+  } = useChatTranslation(profile?.uid, communityId ? `community:${communityId}` : undefined, announcementMessages);
 
   useEffect(() => {
     if (!communityId) return;
@@ -53,7 +88,8 @@ export function CommunityDetail() {
 
   async function handlePostAnnouncement() {
     if (!announceText.trim()) return;
-    await postCommunityAnnouncement(communityId!, profile!.uid, profile!.displayName, announceText);
+    const textToPost = await prepareOutgoingText(announceText);
+    await postCommunityAnnouncement(communityId!, profile!.uid, profile!.displayName, textToPost);
     setAnnounceText('');
   }
 
@@ -99,9 +135,29 @@ export function CommunityDetail() {
       </header>
 
       <section className="rb-card rb-community-announcements">
-        <h2 className="rb-section-title">
-          <Megaphone size={16} strokeWidth={1.75} /> Announcements
-        </h2>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+          <h2 className="rb-section-title" style={{ margin: 0 }}>
+            <Megaphone size={16} strokeWidth={1.75} /> Announcements
+          </h2>
+          <button
+            type="button"
+            className="rb-btn rb-btn--outline"
+            onClick={() => setShowTranslationModal(true)}
+            style={{
+              fontSize: 12,
+              padding: '4px 10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              ...(translationSettings.enabled
+                ? { borderColor: 'var(--color-brand-600)', color: 'var(--color-brand-600)', background: 'var(--color-brand-50)' }
+                : {}),
+            }}
+          >
+            <Languages size={14} strokeWidth={1.75} />
+            {translationSettings.enabled ? `Translate: ${getLanguageName(translationSettings.myLanguage)}` : 'Translate'}
+          </button>
+        </div>
         {isAdmin && (
           <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
             <input className="rb-input" placeholder="Post to the whole community..." value={announceText} onChange={(e) => setAnnounceText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handlePostAnnouncement()} />
@@ -109,13 +165,41 @@ export function CommunityDetail() {
           </div>
         )}
         {announcements.length === 0 && <p style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>No announcements yet.</p>}
-        {announcements.map((a) => (
-          <div key={a.id} style={{ padding: '8px 0', borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
-            <strong>{a.postedByName}</strong> · <span style={{ color: 'var(--color-text-muted)', fontSize: 11 }}>{new Date(a.createdAt).toLocaleDateString()}</span>
-            <div>{a.text}</div>
-          </div>
-        ))}
+        {announcementMessages.map((msg, idx) => {
+          const a = announcements[idx];
+          const translation = getMessageTranslation(msg);
+          const showOrig = Boolean(showOriginalAnnouncements[a.id]);
+          const displayText = translation ? (showOrig ? translation.originalText : translation.displayText) : a.text;
+          return (
+            <div key={a.id} style={{ padding: '8px 0', borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+              <strong>{a.postedByName}</strong> · <span style={{ color: 'var(--color-text-muted)', fontSize: 11 }}>{new Date(a.createdAt).toLocaleDateString()}</span>
+              <div>{displayText}</div>
+              {translation && (
+                <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginTop: 3, display: 'flex', gap: 6 }}>
+                  <span>{translation.label}</span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginalAnnouncements((prev) => ({ ...prev, [a.id]: !prev[a.id] }))}
+                    style={{ background: 'none', border: 'none', padding: 0, fontSize: 11, color: 'var(--color-brand-600)', textDecoration: 'underline', cursor: 'pointer' }}
+                  >
+                    {showOrig ? (translation.isOutgoing ? 'Show sent' : 'Show translation') : 'Show original'}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </section>
+
+      {showTranslationModal && (
+        <ChatTranslationModal
+          otherName={community.name}
+          settings={translationSettings}
+          onSave={updateTranslationSettings}
+          onClose={() => setShowTranslationModal(false)}
+        />
+      )}
 
       <div className="rb-section-heading rb-community-groups-heading">
         <h2>Groups in this community <span>{subGroups.length}</span></h2>

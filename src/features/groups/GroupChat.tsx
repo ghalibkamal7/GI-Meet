@@ -37,9 +37,12 @@ import { subscribeToPolls, type Poll } from '../polls/pollService';
 import { PollCard, CreatePollModal } from '../polls/PollComponents';
 import { GiAiSummaryButton } from '../gi-ai/GiAiSummaryButton';
 import { summarizeConversation } from '../gi-ai/giAiService';
-import { Phone, Video, BarChart3, Megaphone, Pin, Lock, MoreVertical } from 'lucide-react';
+import { Phone, Video, BarChart3, Megaphone, Pin, Lock, MoreVertical, Languages } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { getPendingReadMark } from '../chat/readState';
+import { ChatTranslationModal } from '../chat/ChatTranslationModal';
+import { useChatTranslation } from '../chat/useChatTranslation';
+import { getLanguageName, type ChatTranslationSettings } from '../chat/translationService';
 
 export function GroupChat() {
   const { groupId } = useParams<{ groupId: string }>();
@@ -65,6 +68,13 @@ export function GroupChat() {
   const [announceText, setAnnounceText] = useState('');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [showTranslationModal, setShowTranslationModal] = useState(false);
+  const {
+    settings: translationSettings,
+    updateSettings: updateTranslationSettings,
+    prepareOutgoingText,
+    getMessageTranslation,
+  } = useChatTranslation(profile?.uid, groupId ? `group:${groupId}` : undefined, messages);
 
   useEffect(() => {
     if (!groupId) return;
@@ -200,10 +210,25 @@ export function GroupChat() {
   const isAdmin = group.admins.includes(profile.uid) || group.coAdmins.includes(profile.uid);
   const latestAnnouncement = announcements[0];
 
+  function handleSaveTranslationSettings(next: ChatTranslationSettings) {
+    updateTranslationSettings(next);
+    if (next.enabled) {
+      const outPart = next.recipientLanguage ? ` → send in ${getLanguageName(next.recipientLanguage)}` : '';
+      showToast(`Auto-translate ON: read in ${getLanguageName(next.myLanguage)}${outPart}.`, 'success');
+    } else {
+      showToast('Auto-translate turned off for this group.', 'info');
+    }
+  }
+
   async function handleSend(text: string) {
     if (encryptionError) throw new Error(encryptionError);
     if (!groupKey) throw new Error('Group encryption is not ready. Sending is disabled until the group key is available.');
-    const enc = await encryptForChat(groupKey, text);
+    const outgoingText = editingMessage
+      ? text
+      : await prepareOutgoingText(text, (langName) => {
+          showToast(`Could not translate to ${langName}. Sent original text.`, 'info');
+        });
+    const enc = await encryptForChat(groupKey, outgoingText);
     const payloadText = enc.ciphertext;
     const encrypted = true;
     const iv = enc.iv;
@@ -307,6 +332,23 @@ export function GroupChat() {
           )}
         </button>
         <div className="rb-chat-header__actions">
+          <button
+            className="rb-btn rb-btn--outline rb-icon-btn rb-mobile-hide"
+            aria-label="Language translation"
+            title={
+              translationSettings.enabled
+                ? `Auto-translate ON (${getLanguageName(translationSettings.myLanguage)})`
+                : 'Language translation'
+            }
+            onClick={() => setShowTranslationModal(true)}
+            style={
+              translationSettings.enabled
+                ? { borderColor: 'var(--color-brand-600)', color: 'var(--color-brand-600)', background: 'var(--color-brand-50)' }
+                : undefined
+            }
+          >
+            <Languages size={17} strokeWidth={1.75} />
+          </button>
           <button className="rb-btn rb-btn--outline rb-icon-btn" aria-label="Start voice call" title="Start voice call" onClick={() => handleStartMeeting(true)}><Phone size={17} strokeWidth={1.75} /></button>
           <button className="rb-btn rb-btn--primary" aria-label="Start video meeting" style={{ padding: '6px 14px', fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => handleStartMeeting(false)}>
             <Video size={15} strokeWidth={1.75} /> Start meeting
@@ -328,6 +370,13 @@ export function GroupChat() {
             <div className="rb-chat-header-menu__panel rb-menu-surface">
               <div className="rb-chat-header-menu__label">Chat tools</div>
               <button type="button" className="rb-chat-header-menu__item" onClick={(event) => {
+                setShowTranslationModal(true);
+                event.currentTarget.closest('details')?.removeAttribute('open');
+              }}>
+                <Languages size={16} aria-hidden="true" />
+                <span>{translationSettings.enabled ? 'Translation (ON)' : 'Language translation'}</span>
+              </button>
+              <button type="button" className="rb-chat-header-menu__item" onClick={(event) => {
                 setShowPolls((visible) => !visible);
                 event.currentTarget.closest('details')?.removeAttribute('open');
               }}>
@@ -346,6 +395,48 @@ export function GroupChat() {
           </details>
         </div>
       </div>
+
+      {translationSettings.enabled && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '7px 20px',
+            background: 'var(--color-brand-50)',
+            borderBottom: '1px solid var(--color-border)',
+            fontSize: 12.5,
+            color: 'var(--color-brand-900)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <Languages size={14} strokeWidth={1.85} color="var(--color-brand-600)" />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Auto-translate: read in <strong>{getLanguageName(translationSettings.myLanguage)}</strong>
+              {translationSettings.recipientLanguage && (
+                <> · send in <strong>{getLanguageName(translationSettings.recipientLanguage)}</strong></>
+              )}
+            </span>
+          </span>
+          <span style={{ display: 'inline-flex', gap: 10, flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setShowTranslationModal(true)}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--color-brand-600)' }}
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSaveTranslationSettings({ ...translationSettings, enabled: false })}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12, color: 'var(--color-text-muted)' }}
+            >
+              Off
+            </button>
+          </span>
+        </div>
+      )}
 
       {latestAnnouncement && (
         <div style={{ padding: '8px 20px', background: 'var(--color-brand-100)', fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -409,6 +500,7 @@ export function GroupChat() {
             onToggleStar={(msg) => toggleGroupStar(groupId!, msg.id, profile.uid, msg.starredBy.includes(profile.uid))}
             onTogglePin={(msg) => toggleGroupPin(groupId!, msg.id, group.pinnedMessageIds.includes(msg.id))}
             isPinned={group.pinnedMessageIds.includes(m.id)}
+            translation={getMessageTranslation(m)}
           />
         ))}
         {uploading && <p style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Uploading…</p>}
@@ -437,6 +529,15 @@ export function GroupChat() {
 
       {forwardingMessage && <ForwardMessageModal message={forwardingMessage} onClose={() => setForwardingMessage(null)} />}
       {showCreatePoll && <CreatePollModal parentType="groups" parentId={groupId!} createdBy={profile.uid} onClose={() => setShowCreatePoll(false)} />}
+
+      {showTranslationModal && (
+        <ChatTranslationModal
+          otherName={group.name}
+          settings={translationSettings}
+          onSave={handleSaveTranslationSettings}
+          onClose={() => setShowTranslationModal(false)}
+        />
+      )}
 
       {showInfo && (
         <GroupInfoPanel

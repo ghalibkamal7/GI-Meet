@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import { subscribeToUserChats } from './chatService';
 import type { Chat } from './chatTypes';
 import { ChatPreviewText } from './ChatPreviewText';
-import { neutralizePreview } from './previewText';
+import { ENCRYPTED_PREVIEW_FALLBACK, neutralizePreview } from './previewText';
 import { NewChatModal } from '../../components/common/NewChatModal';
 import { Plus, Archive, BellOff, Bell, MoreVertical, Search, Settings, LogOut, Check, X } from 'lucide-react';
 import { appConfig } from '../../config/appConfig';
@@ -414,7 +414,13 @@ export function ChatList() {
                 {isMuted && <BellOff size={12} strokeWidth={1.75} color="var(--color-text-muted)" />}
               </div>
               <div className={`rb-chat-list-item__preview${isTyping ? ' is-typing' : ''}`}>
-                {isTyping ? 'typing…' : chat.lastMessageCipher ? <ChatPreviewText chat={chat} /> : neutralizePreview(chat.lastMessage) || 'Say hello'}
+                {isTyping
+                  ? 'typing…'
+                  : chat.lastMessageCipher
+                    ? <ChatPreviewText chat={chat} />
+                    : (neutralizePreview(chat.lastMessage) === ENCRYPTED_PREVIEW_FALLBACK
+                      ? ''
+                      : neutralizePreview(chat.lastMessage)) || (chat.lastMessageAt ? '' : 'Say hello')}
               </div>
             </div>
             {unread > 0 && !isMuted && (

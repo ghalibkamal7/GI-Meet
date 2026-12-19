@@ -15,6 +15,7 @@ import { getPrivateKey, savePrivateKey, savePrivateKeyIfAbsent } from '../../ser
 import { registerUserPublicKeyIfAbsent, replaceUserPublicKey } from '../../services/userService';
 import { authedFetch } from '../../services/authedFetch';
 import { decideDeviceKeyAction, publicKeysMatch } from './deviceKeyPolicy';
+import { clearPreviewKeyCache } from './ChatPreviewText';
 
 export {
   MessageDecryptionError,
@@ -156,6 +157,7 @@ export async function resetDeviceKeys(uid: string): Promise<CryptoKey> {
     throw new DeviceEncryptionKeyStorageError();
   }
 
+  clearPreviewKeyCache();
   return candidate.privateKey;
 }
 
