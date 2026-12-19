@@ -32,6 +32,7 @@ import {
 import { createCall } from '../calls/callService';
 import type { Chat, Message } from './chatTypes';
 import { MessageBubble, type MessageTranslationInfo } from '../../components/common/MessageBubble';
+import { MessageSelectionBar } from '../../components/common/MessageSelectionBar';
 import { MessageComposer } from '../../components/common/MessageComposer';
 import { ForwardMessageModal } from '../../components/common/ForwardMessageModal';
 import { ChatOptionsMenu } from '../../components/common/ChatOptionsMenu';
@@ -98,6 +99,7 @@ export function ChatWindow() {
   const [translatedMessages, setTranslatedMessages] = useState<Record<string, TranslationResult>>({});
   const [showResetKeyConfirm, setShowResetKeyConfirm] = useState(false);
   const [resettingKey, setResettingKey] = useState(false);
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const olderCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const headerMenuRef = useRef<HTMLDetailsElement | null>(null);
   const activeChatIdRef = useRef<string | undefined>(chatId);
@@ -126,6 +128,7 @@ export function ChatWindow() {
     setSharedKey(null);
     setReadMeta(null);
     setPolls([]);
+    setSelectedMessageId(null);
     setHasOlderMessages(false);
     setLoadingOlder(false);
     loadingOlderRef.current = false;
@@ -444,6 +447,7 @@ export function ChatWindow() {
   const isArchived = chat.archivedBy.includes(profile.uid);
   const pinnedMessages = messages.filter((m) => chat.pinnedMessageIds.includes(m.id));
   const searchResults = showSearch ? searchMessagesLocally(messages, searchTerm) : [];
+  const selectedMessage = selectedMessageId ? messages.find((m) => m.id === selectedMessageId && !m.deleted) ?? null : null;
 
   async function handleResetEncryptionKey() {
     if (!profile || !chat || resettingKey) return;
@@ -654,6 +658,23 @@ export function ChatWindow() {
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {selectedMessage ? (
+        <MessageSelectionBar
+          message={selectedMessage}
+          isOwn={selectedMessage.senderId === profile.uid}
+          currentUid={profile.uid}
+          displayText={getMessageTranslation(selectedMessage)?.displayText ?? selectedMessage.text}
+          isPinned={chat.pinnedMessageIds.includes(selectedMessage.id)}
+          onClose={() => setSelectedMessageId(null)}
+          onReply={setReplyingTo}
+          onDelete={(id) => deleteMessage(chatId, id)}
+          onEdit={(msg) => setEditingMessage(msg)}
+          onForward={(msg) => setForwardingMessage(msg)}
+          onToggleReaction={handleToggleReaction}
+          onToggleStar={handleToggleStar}
+          onTogglePin={handleTogglePin}
+        />
+      ) : (
       <div className="rb-chat-header" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 20px', borderBottom: '1px solid var(--color-border)' }}>
         <button onClick={() => navigate(-1)} className="rb-desktop-hide rb-btn rb-btn--outline rb-icon-btn" aria-label="Back">
           <ArrowLeft size={17} aria-hidden="true" />
@@ -754,6 +775,7 @@ export function ChatWindow() {
           </details>
         </div>
       </div>
+      )}
 
       {translationSettings.enabled && (
         <div
@@ -870,6 +892,9 @@ export function ChatWindow() {
             onTogglePin={handleTogglePin}
             isPinned={chat.pinnedMessageIds.includes(m.id)}
             translation={getMessageTranslation(m)}
+            isSelected={selectedMessage?.id === m.id}
+            selectionActive={Boolean(selectedMessage)}
+            onSelect={(msg) => setSelectedMessageId((prev) => (prev === msg.id ? null : msg.id))}
           />
         ))}
         {uploading && <p style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Uploading…</p>}

@@ -27,6 +27,7 @@ import {
 import type { Group, Announcement } from './groupTypes';
 import type { Message } from '../chat/chatTypes';
 import { MessageBubble } from '../../components/common/MessageBubble';
+import { MessageSelectionBar } from '../../components/common/MessageSelectionBar';
 import { MessageComposer } from '../../components/common/MessageComposer';
 import { ForwardMessageModal } from '../../components/common/ForwardMessageModal';
 import { downloadStorageBlob, uploadEncryptedFile } from '../../services/storageService';
@@ -69,6 +70,7 @@ export function GroupChat() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [showTranslationModal, setShowTranslationModal] = useState(false);
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const {
     settings: translationSettings,
     updateSettings: updateTranslationSettings,
@@ -209,6 +211,7 @@ export function GroupChat() {
 
   const isAdmin = group.admins.includes(profile.uid) || group.coAdmins.includes(profile.uid);
   const latestAnnouncement = announcements[0];
+  const selectedMessage = selectedMessageId ? messages.find((m) => m.id === selectedMessageId && !m.deleted) ?? null : null;
 
   function handleSaveTranslationSettings(next: ChatTranslationSettings) {
     updateTranslationSettings(next);
@@ -322,6 +325,23 @@ export function GroupChat() {
 
   return (
     <div className="rb-chat-layout" style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {selectedMessage ? (
+        <MessageSelectionBar
+          message={selectedMessage}
+          isOwn={selectedMessage.senderId === profile.uid}
+          currentUid={profile.uid}
+          displayText={getMessageTranslation(selectedMessage)?.displayText ?? selectedMessage.text}
+          isPinned={group.pinnedMessageIds.includes(selectedMessage.id)}
+          onClose={() => setSelectedMessageId(null)}
+          onReply={setReplyingTo}
+          onDelete={(id) => deleteGroupMessage(groupId!, id)}
+          onEdit={(msg) => setEditingMessage(msg)}
+          onForward={(msg) => setForwardingMessage(msg)}
+          onToggleReaction={handleToggleReaction}
+          onToggleStar={(msg) => toggleGroupStar(groupId!, msg.id, profile.uid, msg.starredBy.includes(profile.uid))}
+          onTogglePin={(msg) => toggleGroupPin(groupId!, msg.id, group.pinnedMessageIds.includes(msg.id))}
+        />
+      ) : (
       <div className="rb-chat-header" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '14px 20px', borderBottom: '1px solid var(--color-border)', flexWrap: 'wrap' }}>
         <button type="button" className="rb-chat-header__group-title" aria-label={`Open ${group.name} group information`} style={{ fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, border: 0, background: 'transparent', color: 'var(--color-text)', padding: 0 }} onClick={() => setShowInfo(true)}>
           {group.name} <span style={{ fontWeight: 400, fontSize: 13, color: 'var(--color-text-muted)' }}>({group.members.length})</span>
@@ -395,6 +415,7 @@ export function GroupChat() {
           </details>
         </div>
       </div>
+      )}
 
       {translationSettings.enabled && (
         <div
@@ -501,6 +522,9 @@ export function GroupChat() {
             onTogglePin={(msg) => toggleGroupPin(groupId!, msg.id, group.pinnedMessageIds.includes(msg.id))}
             isPinned={group.pinnedMessageIds.includes(m.id)}
             translation={getMessageTranslation(m)}
+            isSelected={selectedMessage?.id === m.id}
+            selectionActive={Boolean(selectedMessage)}
+            onSelect={(msg) => setSelectedMessageId((prev) => (prev === msg.id ? null : msg.id))}
           />
         ))}
         {uploading && <p style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Uploading…</p>}
