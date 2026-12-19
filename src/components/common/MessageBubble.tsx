@@ -4,6 +4,17 @@ import type { Message } from '../../features/chat/chatTypes';
 import { EmojiPicker } from './EmojiPicker';
 import { useToast } from '../../context/ToastContext';
 
+export interface MessageTranslationInfo {
+  /** Text displayed when showing translation mode (for incoming messages) */
+  displayText: string;
+  /** Original text (for incoming messages: raw decrypted text; for outgoing: what sender typed) */
+  originalText: string;
+  /** Small status label e.g. "Translated from Tamil" or "Sent in Tamil" */
+  label: string;
+  /** Whether the message is outgoing (changes toggle wording) */
+  isOutgoing?: boolean;
+}
+
 interface Props {
   message: Message;
   isOwn: boolean;
@@ -16,6 +27,7 @@ interface Props {
   onToggleStar?: (message: Message) => void;
   onTogglePin?: (message: Message) => void;
   isPinned?: boolean;
+  translation?: MessageTranslationInfo;
 }
 
 export function MessageBubble({
@@ -30,16 +42,24 @@ export function MessageBubble({
   onToggleStar,
   onTogglePin,
   isPinned,
+  translation,
 }: Props) {
   const { showToast } = useToast();
   const [showActions, setShowActions] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
   const isStarred = message.starredBy.includes(currentUid);
 
+  const visibleText = translation
+    ? showOriginal
+      ? translation.originalText
+      : translation.displayText
+    : message.text;
+
   async function handleCopy() {
-    if (!message.text) return;
+    if (!visibleText) return;
     try {
-      await navigator.clipboard.writeText(message.text);
+      await navigator.clipboard.writeText(visibleText);
       showToast('Message copied.', 'success');
     } catch {
       showToast('Clipboard access failed. Check browser permissions and try again.', 'error');
@@ -209,7 +229,43 @@ export function MessageBubble({
                   <Paperclip size={13} strokeWidth={1.75} /> {message.attachment.name}
                 </a>
               )}
-              {message.text && <span style={{ fontSize: 14.5, lineHeight: 1.45 }}>{message.text}</span>}
+              {visibleText && <span style={{ fontSize: 14.5, lineHeight: 1.45 }}>{visibleText}</span>}
+              {translation && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    opacity: 0.78,
+                    marginTop: 4,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>{translation.label}</span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowOriginal((prev) => !prev)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      fontSize: 11,
+                      color: 'inherit',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                      opacity: 0.95,
+                    }}
+                  >
+                    {showOriginal
+                      ? translation.isOutgoing
+                        ? 'Show sent'
+                        : 'Show translation'
+                      : 'Show original'}
+                  </button>
+                </div>
+              )}
             </>
           )}
 

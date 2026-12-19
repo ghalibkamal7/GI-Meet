@@ -108,4 +108,41 @@ router.post('/meeting-notes', verifyFirebaseAuth, async (req, res) => {
   }
 });
 
+/**
+ * Translates a single chat message between languages.
+ */
+router.post('/translate', verifyFirebaseAuth, async (req, res) => {
+  const { text, sourceLang = 'auto', targetLang } = req.body ?? {};
+  if (typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ message: 'text is required.' });
+  }
+  if (text.length > 5000) {
+    return res.status(400).json({ message: 'text must be 5000 characters or fewer.' });
+  }
+  if (typeof targetLang !== 'string' || !targetLang.trim()) {
+    return res.status(400).json({ message: 'targetLang is required.' });
+  }
+
+  try {
+    const sl = (typeof sourceLang === 'string' && sourceLang.trim()) || 'auto';
+    const tl = targetLang.trim();
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+    const upstream = await fetch(url);
+    if (!upstream.ok) {
+      throw new Error(`Translation provider returned ${upstream.status}`);
+    }
+    const data = await upstream.json();
+    const translatedText = Array.isArray(data?.[0])
+      ? data[0].map((part) => (Array.isArray(part) ? part[0] ?? '' : '')).join('')
+      : '';
+    const detectedSourceLang = typeof data?.[2] === 'string' ? data[2] : null;
+    if (!translatedText) {
+      throw new Error('Empty translation response');
+    }
+    res.json({ translatedText, detectedSourceLang });
+  } catch (err) {
+    res.status(502).json({ message: err instanceof Error ? err.message : 'Translation failed.' });
+  }
+});
+
 export default router;

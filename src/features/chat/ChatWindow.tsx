@@ -30,20 +30,32 @@ import {
 } from './e2ee';
 import { createCall } from '../calls/callService';
 import type { Chat, Message } from './chatTypes';
-import { MessageBubble } from '../../components/common/MessageBubble';
+import { MessageBubble, type MessageTranslationInfo } from '../../components/common/MessageBubble';
 import { MessageComposer } from '../../components/common/MessageComposer';
 import { ForwardMessageModal } from '../../components/common/ForwardMessageModal';
 import { ChatOptionsMenu } from '../../components/common/ChatOptionsMenu';
 import { downloadStorageBlob, uploadEncryptedFile } from '../../services/storageService';
 import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { usePresence } from '../../hooks/usePresence';
-import { Search, BarChart3, Phone, Video, MoreVertical, Pin, Lock, ArrowLeft } from 'lucide-react';
+import { Search, BarChart3, Phone, Video, MoreVertical, Pin, Lock, ArrowLeft, Languages } from 'lucide-react';
 import { subscribeToPolls, type Poll } from '../polls/pollService';
 import { PollCard, CreatePollModal } from '../polls/PollComponents';
 import { GiAiSummaryButton } from '../gi-ai/GiAiSummaryButton';
 import { summarizeConversation } from '../gi-ai/giAiService';
 import { useToast } from '../../context/ToastContext';
 import { getPendingReadMark, type ReadMeta } from './readState';
+import { ChatTranslationModal } from './ChatTranslationModal';
+import {
+  loadChatTranslationSettings,
+  saveChatTranslationSettings,
+  translateText,
+  getCachedTranslation,
+  getLanguageName,
+  saveSentOriginalText,
+  getSentOriginalText,
+  type ChatTranslationSettings,
+  type TranslationResult,
+} from './translationService';
 
 export function ChatWindow() {
   const { chatId } = useParams<{ chatId: string }>();
@@ -75,6 +87,13 @@ export function ChatWindow() {
   const [showCreatePoll, setShowCreatePoll] = useState(false);
   const [readMeta, setReadMeta] = useState<ReadMeta | null>(null);
   const [tabVisible, setTabVisible] = useState(() => document.visibilityState === 'visible');
+  const [translationSettings, setTranslationSettings] = useState<ChatTranslationSettings>({
+    enabled: false,
+    myLanguage: 'hi',
+    recipientLanguage: 'en',
+  });
+  const [showTranslationModal, setShowTranslationModal] = useState(false);
+  const [translatedMessages, setTranslatedMessages] = useState<Record<string, TranslationResult>>({});
   const olderCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const headerMenuRef = useRef<HTMLDetailsElement | null>(null);
   const activeChatIdRef = useRef<string | undefined>(chatId);
@@ -265,6 +284,65 @@ export function ChatWindow() {
   const myUid = profile?.uid;
 
   useEffect(() => {
+    if (!chatId || !myUid) return;
+    setTranslationSettings(loadChatTranslationSettings(myUid, chatId));
+    setTranslatedMessages({});
+  }, [chatId, myUid]);
+
+  useEffect(() => {
+    if (!myUid || !translationSettings.enabled || !translationSettings.myLanguage) return;
+    let cancelled = false;
+    const targetLang = translationSettings.myLanguage;
+
+    const incoming = messages.filter(
+      (m) => !m.deleted && m.senderId !== myUid && m.text.trim().length > 0
+    );
+
+    const immediateHits: Record<string, TranslationResult> = {};
+    const toFetch: Message[] = [];
+
+    for (const m of incoming) {
+      const cacheKey = `${m.id}:${targetLang}:${m.text}`;
+      const cached = getCachedTranslation(m.text, targetLang, 'auto');
+      if (cached) {
+        immediateHits[cacheKey] = cached;
+      } else {
+        toFetch.push(m);
+      }
+    }
+
+    if (Object.keys(immediateHits).length > 0) {
+      setTranslatedMessages((prev) => ({ ...prev, ...immediateHits }));
+    }
+
+    if (toFetch.length === 0) return;
+
+    Promise.all(
+      toFetch.map(async (m) => {
+        try {
+          const result = await translateText(m.text, targetLang, 'auto');
+          return { key: `${m.id}:${targetLang}:${m.text}`, result };
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const updates: Record<string, TranslationResult> = {};
+      for (const entry of results) {
+        if (entry) updates[entry.key] = entry.result;
+      }
+      if (Object.keys(updates).length > 0) {
+        setTranslatedMessages((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [messages, myUid, translationSettings.enabled, translationSettings.myLanguage]);
+
+  useEffect(() => {
     const onVisibilityChange = () => setTabVisible(document.visibilityState === 'visible');
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -363,10 +441,76 @@ export function ChatWindow() {
   const pinnedMessages = messages.filter((m) => chat.pinnedMessageIds.includes(m.id));
   const searchResults = showSearch ? searchMessagesLocally(messages, searchTerm) : [];
 
+  async function handleSaveTranslationSettings(next: ChatTranslationSettings) {
+    setTranslationSettings(next);
+    if (profile && chatId) {
+      saveChatTranslationSettings(profile.uid, chatId, next);
+    }
+    if (next.enabled) {
+      const outPart = next.recipientLanguage ? ` → send in ${getLanguageName(next.recipientLanguage)}` : '';
+      showToast(`Auto-translate ON: read in ${getLanguageName(next.myLanguage)}${outPart}.`, 'success');
+    } else {
+      showToast('Auto-translate turned off for this chat.', 'info');
+    }
+  }
+
+  function getMessageTranslation(message: Message): MessageTranslationInfo | undefined {
+    if (!profile || !chatId || message.deleted || !message.text.trim()) return undefined;
+    const isOwn = message.senderId === profile.uid;
+
+    if (isOwn) {
+      const saved = getSentOriginalText(profile.uid, chatId, message.text);
+      if (!saved || saved.originalText.trim() === message.text.trim()) return undefined;
+      return {
+        displayText: message.text,
+        originalText: saved.originalText,
+        label: `Sent in ${getLanguageName(saved.targetLang)}`,
+        isOutgoing: true,
+      };
+    }
+
+    if (!translationSettings.enabled || !translationSettings.myLanguage) return undefined;
+    const cacheKey = `${message.id}:${translationSettings.myLanguage}:${message.text}`;
+    const result = translatedMessages[cacheKey];
+    if (!result) return undefined;
+    if (result.translatedText.trim().toLowerCase() === message.text.trim().toLowerCase()) return undefined;
+
+    const sourceLabel = result.detectedSourceLang ? ` from ${getLanguageName(result.detectedSourceLang)}` : '';
+    return {
+      displayText: result.translatedText,
+      originalText: message.text,
+      label: `Translated${sourceLabel}`,
+      isOutgoing: false,
+    };
+  }
+
   async function handleSend(text: string) {
     if (encryptionError) throw new Error(encryptionError);
     if (!sharedKey) throw new Error('Chat encryption is not ready. Sending is disabled until the encryption key is available.');
-    const enc = await encryptForChat(sharedKey, text);
+
+    let outgoingText = text;
+    if (!editingMessage && translationSettings.enabled && translationSettings.recipientLanguage) {
+      try {
+        const result = await translateText(text, translationSettings.recipientLanguage, 'auto');
+        if (result.translatedText.trim() && result.translatedText.trim() !== text.trim()) {
+          outgoingText = result.translatedText;
+          saveSentOriginalText(
+            profile!.uid,
+            chatId!,
+            outgoingText,
+            text,
+            translationSettings.recipientLanguage
+          );
+        }
+      } catch {
+        showToast(
+          `Could not translate to ${getLanguageName(translationSettings.recipientLanguage)}. Sent original text.`,
+          'info'
+        );
+      }
+    }
+
+    const enc = await encryptForChat(sharedKey, outgoingText);
     const payloadText = enc.ciphertext;
     const encrypted = true;
     const iv = enc.iv;
@@ -500,6 +644,23 @@ export function ChatWindow() {
           ) : null}
         </div>
         <div className="rb-chat-header__actions">
+          <button
+            className="rb-btn rb-btn--outline rb-icon-btn"
+            aria-label="Language translation"
+            title={
+              translationSettings.enabled
+                ? `Auto-translate ON (${getLanguageName(translationSettings.myLanguage)})`
+                : 'Language translation'
+            }
+            onClick={() => setShowTranslationModal(true)}
+            style={
+              translationSettings.enabled
+                ? { borderColor: 'var(--color-brand-600)', color: 'var(--color-brand-600)', background: 'var(--color-brand-50)' }
+                : undefined
+            }
+          >
+            <Languages size={17} strokeWidth={1.75} />
+          </button>
           <button className="rb-btn rb-btn--outline rb-icon-btn" aria-label="Voice call" title="Voice call" onClick={() => handleStartCall('voice')} disabled={blocked}><Phone size={17} strokeWidth={1.75} /></button>
           <button className="rb-btn rb-btn--outline rb-icon-btn" aria-label="Video call" title="Video call" onClick={() => handleStartCall('video')} disabled={blocked}><Video size={17} strokeWidth={1.75} /></button>
           <details
@@ -518,6 +679,13 @@ export function ChatWindow() {
             </summary>
             <div className="rb-chat-header-menu__panel rb-menu-surface">
               <div className="rb-chat-header-menu__label">Chat tools</div>
+              <button type="button" className="rb-chat-header-menu__item" onClick={(event) => {
+                setShowTranslationModal(true);
+                event.currentTarget.closest('details')?.removeAttribute('open');
+              }}>
+                <Languages size={16} aria-hidden="true" />
+                <span>{translationSettings.enabled ? 'Translation (ON)' : 'Language translation'}</span>
+              </button>
               <button type="button" className="rb-chat-header-menu__item" onClick={(event) => {
                 setShowSearch((visible) => !visible);
                 event.currentTarget.closest('details')?.removeAttribute('open');
@@ -551,6 +719,48 @@ export function ChatWindow() {
           </details>
         </div>
       </div>
+
+      {translationSettings.enabled && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '7px 20px',
+            background: 'var(--color-brand-50)',
+            borderBottom: '1px solid var(--color-border)',
+            fontSize: 12.5,
+            color: 'var(--color-brand-900)',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <Languages size={14} strokeWidth={1.85} color="var(--color-brand-600)" />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Auto-translate: read in <strong>{getLanguageName(translationSettings.myLanguage)}</strong>
+              {translationSettings.recipientLanguage && (
+                <> · send in <strong>{getLanguageName(translationSettings.recipientLanguage)}</strong></>
+              )}
+            </span>
+          </span>
+          <span style={{ display: 'inline-flex', gap: 10, flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setShowTranslationModal(true)}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--color-brand-600)' }}
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSaveTranslationSettings({ ...translationSettings, enabled: false })}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 12, color: 'var(--color-text-muted)' }}
+            >
+              Off
+            </button>
+          </span>
+        </div>
+      )}
 
       {showSearch && (
         <div style={{ padding: '8px 20px', borderBottom: '1px solid var(--color-border)' }}>
@@ -624,6 +834,7 @@ export function ChatWindow() {
             onToggleStar={handleToggleStar}
             onTogglePin={handleTogglePin}
             isPinned={chat.pinnedMessageIds.includes(m.id)}
+            translation={getMessageTranslation(m)}
           />
         ))}
         {uploading && <p style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Uploading…</p>}
@@ -658,6 +869,15 @@ export function ChatWindow() {
       )}
 
       {showCreatePoll && <CreatePollModal parentType="chats" parentId={chatId} createdBy={profile.uid} onClose={() => setShowCreatePoll(false)} />}
+
+      {showTranslationModal && (
+        <ChatTranslationModal
+          otherName={otherInfo?.displayName ?? 'this user'}
+          settings={translationSettings}
+          onSave={handleSaveTranslationSettings}
+          onClose={() => setShowTranslationModal(false)}
+        />
+      )}
 
       {showOptions && (
         <ChatOptionsMenu
