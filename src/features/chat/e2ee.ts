@@ -11,8 +11,9 @@ import {
   type EncryptedPayload,
 } from '../../services/cryptoService';
 import { downloadStorageBlob } from '../../services/storageService';
-import { getPrivateKey, savePrivateKeyIfAbsent } from '../../services/secureKeyStore';
+import { getPrivateKey, savePrivateKey, savePrivateKeyIfAbsent } from '../../services/secureKeyStore';
 import { registerUserPublicKeyIfAbsent } from '../../services/userService';
+import { authedFetch } from '../../services/authedFetch';
 import { decideDeviceKeyAction, publicKeysMatch } from './deviceKeyPolicy';
 
 export {
@@ -113,6 +114,31 @@ export async function ensureDeviceKeys(uid: string): Promise<CryptoKey> {
   } finally {
     if (deviceKeyTasks.get(uid) === task) deviceKeyTasks.delete(uid);
   }
+}
+
+export async function resetDeviceKeys(uid: string): Promise<CryptoKey> {
+  const candidate = await generateKeyPair();
+  const publicKeyJwk = await exportPublicKeyForPrivateKey(candidate.privateKey);
+
+  const res = await authedFetch('/api/encryption/reset-key', {
+    method: 'POST',
+    body: JSON.stringify({ publicKeyJwk }),
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new DeviceEncryptionKeyError(
+      body.message ?? 'Could not reset your encryption key on the server. Check your connection and try again.'
+    );
+  }
+
+  try {
+    await savePrivateKey(uid, candidate.privateKey);
+  } catch {
+    throw new DeviceEncryptionKeyStorageError();
+  }
+
+  return candidate.privateKey;
 }
 
 export async function getSharedKeyForChat(myPrivateKey: CryptoKey, otherUid: string): Promise<CryptoKey | null> {

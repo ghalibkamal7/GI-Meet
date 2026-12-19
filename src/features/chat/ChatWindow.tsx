@@ -20,6 +20,7 @@ import {
 } from './chatService';
 import {
   ensureDeviceKeys,
+  resetDeviceKeys,
   getSharedKeyForChat,
   encryptForChat,
   decryptForChat,
@@ -34,6 +35,7 @@ import { MessageBubble, type MessageTranslationInfo } from '../../components/com
 import { MessageComposer } from '../../components/common/MessageComposer';
 import { ForwardMessageModal } from '../../components/common/ForwardMessageModal';
 import { ChatOptionsMenu } from '../../components/common/ChatOptionsMenu';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { downloadStorageBlob, uploadEncryptedFile } from '../../services/storageService';
 import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { usePresence } from '../../hooks/usePresence';
@@ -94,6 +96,8 @@ export function ChatWindow() {
   });
   const [showTranslationModal, setShowTranslationModal] = useState(false);
   const [translatedMessages, setTranslatedMessages] = useState<Record<string, TranslationResult>>({});
+  const [showResetKeyConfirm, setShowResetKeyConfirm] = useState(false);
+  const [resettingKey, setResettingKey] = useState(false);
   const olderCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const headerMenuRef = useRef<HTMLDetailsElement | null>(null);
   const activeChatIdRef = useRef<string | undefined>(chatId);
@@ -441,6 +445,37 @@ export function ChatWindow() {
   const pinnedMessages = messages.filter((m) => chat.pinnedMessageIds.includes(m.id));
   const searchResults = showSearch ? searchMessagesLocally(messages, searchTerm) : [];
 
+  async function handleResetEncryptionKey() {
+    if (!profile || !chat || resettingKey) return;
+    setResettingKey(true);
+    try {
+      const myPrivateKey = await resetDeviceKeys(profile.uid);
+      const other = chat.participants.find((p) => p !== profile.uid);
+      if (!other) {
+        throw new DeviceEncryptionKeyError('This chat does not have a valid second participant.');
+      }
+      const key = await getSharedKeyForChat(myPrivateKey, other);
+      if (!key) {
+        throw new DeviceEncryptionKeyError(
+          'Your key was reset, but the other participant has not registered an encryption key yet.'
+        );
+      }
+      setSharedKey(key);
+      setEncryptionError(null);
+      setEncryptionReady(true);
+      setShowResetKeyConfirm(false);
+      showToast('Fresh encryption key created! You can send new messages now.', 'success');
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'Could not reset encryption key. Please try again.',
+        'error'
+      );
+      setShowResetKeyConfirm(false);
+    } finally {
+      setResettingKey(false);
+    }
+  }
+
   async function handleSaveTranslationSettings(next: ChatTranslationSettings) {
     setTranslationSettings(next);
     if (profile && chatId) {
@@ -645,7 +680,7 @@ export function ChatWindow() {
         </div>
         <div className="rb-chat-header__actions">
           <button
-            className="rb-btn rb-btn--outline rb-icon-btn"
+            className="rb-btn rb-btn--outline rb-icon-btn rb-mobile-hide"
             aria-label="Language translation"
             title={
               translationSettings.enabled
@@ -847,9 +882,29 @@ export function ChatWindow() {
       )}
 
       {encryptionError && (
-        <p role="alert" style={{ margin: '0 16px 8px', color: 'var(--color-danger)', fontSize: 13 }}>
-          {encryptionError}
-        </p>
+        <div
+          role="alert"
+          style={{
+            margin: '0 16px 12px',
+            padding: '12px 14px',
+            borderRadius: 12,
+            border: '1px solid var(--color-border)',
+            background: 'var(--color-surface-alt)',
+          }}
+        >
+          <p style={{ margin: 0, color: 'var(--color-danger)', fontSize: 13, lineHeight: 1.45 }}>
+            {encryptionError}
+          </p>
+          <button
+            type="button"
+            className="rb-btn rb-btn--primary"
+            disabled={resettingKey}
+            onClick={() => setShowResetKeyConfirm(true)}
+            style={{ marginTop: 10, fontSize: 13 }}
+          >
+            {resettingKey ? 'Resetting key…' : 'Reset encryption key & start fresh'}
+          </button>
+        </div>
       )}
 
       {!blocked && !encryptionError && (
@@ -876,6 +931,17 @@ export function ChatWindow() {
           settings={translationSettings}
           onSave={handleSaveTranslationSettings}
           onClose={() => setShowTranslationModal(false)}
+        />
+      )}
+
+      {showResetKeyConfirm && (
+        <ConfirmDialog
+          title="Reset encryption key?"
+          message="This creates a fresh encryption key for your account on this device and unlocks sending new messages. Old encrypted messages from before the reset may remain unreadable."
+          confirmLabel={resettingKey ? 'Resetting…' : 'Reset & start fresh'}
+          danger
+          onConfirm={handleResetEncryptionKey}
+          onCancel={() => setShowResetKeyConfirm(false)}
         />
       )}
 

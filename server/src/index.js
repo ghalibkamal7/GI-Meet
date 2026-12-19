@@ -6,6 +6,7 @@ import { createMeetingRouter } from './routes/meetings.js';
 import youtubeRoutes from './routes/youtube.js';
 import giAiRoutes from './routes/giAi.js';
 import invitationRoutes from './routes/invitations.js';
+import encryptionRoutes from './routes/encryption.js';
 import { verifyFirebaseAuth } from './middleware/verifyFirebaseAuth.js';
 import { createParticipantToken, kickParticipant, muteParticipantTrack } from './services/livekitService.js';
 import { db } from './services/firebaseAdmin.js';
@@ -37,6 +38,7 @@ app.use('/api/meetings', createMeetingRouter({
 app.use('/api/youtube', youtubeRoutes);
 app.use('/api/gi-ai', giAiRoutes);
 app.use('/api/invitations', invitationRoutes);
+app.use('/api/encryption', encryptionRoutes);
 
 app.use((err, _req, res, _next) => {
   // eslint-disable-next-line no-console
